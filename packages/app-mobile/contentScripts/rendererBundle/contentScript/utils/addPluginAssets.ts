@@ -47,7 +47,7 @@ interface Options {
 // Note that this function keeps track of what's been added so as not to
 // add the same CSS files multiple times.
 const addPluginAssets = async (assets: RenderResultPluginAsset[], options: Options) => {
-	if (!assets) return 0;
+	if (!assets) return false;
 
 	const pluginAssetsContainer = options.container;
 

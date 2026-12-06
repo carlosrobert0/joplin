@@ -164,4 +164,53 @@ describe('Renderer', () => {
 		expect(requestPluginSetting).toHaveBeenCalledTimes(3);
 		expect(getRenderedContent().querySelector('#setting-value').innerHTML).toBe('Setting value: test');
 	});
+
+	test('should dispatch joplin-noteDidUpdate after replacing the note body, even if no new plugin assets were added', async () => {
+		const renderer = makeRenderer({});
+		const pluginId = 'com.example.test-plugin';
+		await renderer.setExtraContentScriptsAndRerender([
+			{
+				id: 'test-content-script',
+				js: `
+					(() => {
+						return {
+							plugin: (markdownIt, options) => {
+								options.settingValue('setting');
+							},
+						};
+					})
+				`,
+				assetPath: Setting.value('tempDir'),
+				pluginId,
+			},
+		]);
+
+		// Records the Mermaid element that the Mermaid render script would process for each event
+		const processedElements: Element[] = [];
+		const onNoteDidUpdate = () => {
+			processedElements.push(getRenderedContent()?.querySelector('.mermaid') ?? null);
+		};
+		document.addEventListener('joplin-noteDidUpdate', onNoteDidUpdate);
+
+		try {
+			const markup = { language: MarkupLanguage.Markdown, markup: '```mermaid\ngraph TD\n\tA --> B\n```' };
+			const rerenderToBody = async (pluginSettings: Record<string, unknown>) => {
+				await renderer.rerenderToBody(markup, { ...defaultRendererSettings, pluginSettings });
+				await new Promise(resolve => setTimeout(resolve, 0));
+			};
+
+			await rerenderToBody({});
+			expect(processedElements).toHaveLength(1);
+			expect(processedElements[0]).toBe(getRenderedContent().querySelector('.mermaid'));
+
+			// Re-rendering once the requested setting is available adds no new plugin assets
+			await rerenderToBody({ [`${pluginId}.setting`]: 'test' });
+			const mermaidElement = getRenderedContent().querySelector('.mermaid');
+			expect(mermaidElement).not.toBe(processedElements[0]);
+			expect(processedElements).toHaveLength(2);
+			expect(processedElements[1]).toBe(mermaidElement);
+		} finally {
+			document.removeEventListener('joplin-noteDidUpdate', onNoteDidUpdate);
+		}
+	});
 });

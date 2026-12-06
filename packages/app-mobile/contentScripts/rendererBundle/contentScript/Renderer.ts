@@ -43,6 +43,10 @@ export interface RendererOutput {
 	afterRender: (setupOptions: RendererSetupOptions, renderSettings: RenderSettings)=> void;
 }
 
+const dispatchNoteDidUpdate = () => {
+	document.dispatchEvent(new Event('joplin-noteDidUpdate'));
+};
+
 export default class Renderer {
 	private markupToHtml_: MarkupToHtmlConverter;
 	private lastBodyRenderSettings_: RenderSettings|null = null;
@@ -117,6 +121,22 @@ export default class Renderer {
 	}
 
 	public async render(markup: MarkupRecord, settings: RenderSettings) {
+		const { result, pluginAssetsAdded } = await this.renderAndAddPluginAssets_(markup, settings);
+
+		void (async () => {
+			// Some plugins require this event to be dispatched just after being added.
+			// Avoid dispatching unless the plugins actually changed to avoid unnecessary
+			// rerenders in the background (which can cause content to flicker in the Rich
+			// Text Editor).
+			if (await pluginAssetsAdded) {
+				dispatchNoteDidUpdate();
+			}
+		})();
+
+		return result;
+	}
+
+	private async renderAndAddPluginAssets_(markup: MarkupRecord, settings: RenderSettings) {
 		const options: RenderOptions = {
 			highlightedKeywords: settings.highlightedKeywords,
 			resources: settings.resources,
@@ -162,26 +182,17 @@ export default class Renderer {
 		);
 
 		// Adding plugin assets can be slow -- run it asynchronously.
+		let pluginAssetsAdded: Promise<boolean> = Promise.resolve(false);
 		if (settings.pluginAssetContainerSelector) {
-			void (async () => {
-				const addedCount = await addPluginAssets(result.pluginAssets, {
-					inlineAssets: this.setupOptions_.useTransferredFiles,
-					readAssetBlob: settings.readAssetBlob,
-					container: document.querySelector(settings.pluginAssetContainerSelector),
-					removeUnusedPluginAssets: settings.removeUnusedPluginAssets,
-				});
-
-				// Some plugins require this event to be dispatched just after being added.
-				// Avoid dispatching unless the plugins actually changed to avoid unnecessary
-				// rerenders in the background (which can cause content to flicker in the Rich
-				// Text Editor).
-				if (addedCount) {
-					document.dispatchEvent(new Event('joplin-noteDidUpdate'));
-				}
-			})();
+			pluginAssetsAdded = addPluginAssets(result.pluginAssets, {
+				inlineAssets: this.setupOptions_.useTransferredFiles,
+				readAssetBlob: settings.readAssetBlob,
+				container: document.querySelector(settings.pluginAssetContainerSelector),
+				removeUnusedPluginAssets: settings.removeUnusedPluginAssets,
+			});
 		}
 
-		return result;
+		return { result, pluginAssetsAdded };
 	}
 
 	public async rerenderToBody(markup: MarkupRecord, settings: RenderSettings) {
@@ -191,9 +202,11 @@ export default class Renderer {
 		const contentContainer = document.getElementById('joplin-container-content') ?? document.body;
 
 		let html = '';
+		let pluginAssetsAdded: Promise<boolean>;
 		try {
-			const result = await this.render(markup, settings);
-			html = result.html;
+			const renderOutput = await this.renderAndAddPluginAssets_(markup, settings);
+			html = renderOutput.result.html;
+			pluginAssetsAdded = renderOutput.pluginAssetsAdded;
 		} catch (error) {
 			if (!contentContainer) {
 				alert(`Renderer error: ${error}`);
@@ -210,6 +223,13 @@ export default class Renderer {
 		if (contentContainer) {
 			contentContainer.innerHTML = html;
 		}
+
+		// The body was replaced, so scripts such as Mermaid need to process it again, even if no new
+		// plugin assets were added (e.g. when re-rendering after a plugin setting was requested).
+		void (async () => {
+			await pluginAssetsAdded;
+			dispatchNoteDidUpdate();
+		})();
 
 		afterFullPageRender(this.setupOptions_, settings);
 	}
